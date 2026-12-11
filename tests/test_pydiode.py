@@ -3,6 +3,7 @@ import hashlib
 import os
 import socket
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -25,20 +26,13 @@ class TestIO(unittest.TestCase):
                 stdout=subprocess.PIPE,
                 shell=True,
             )
-            checksum = subprocess.Popen(
-                "sha256sum",
-                stdin=receive.stdout,
-                stdout=subprocess.PIPE,
-                shell=True,
-            )
             send = subprocess.Popen(
                 f"pydiode send 127.0.0.1 127.0.0.1 < {RANDOM_DATA}",
                 shell=True,
             )
             send.communicate()
-            receive.communicate()
-            checksum_stdout, _ = checksum.communicate()
-            actual_checksum = checksum_stdout.decode("utf-8").split(" ")[0]
+            receive_stdout, _ = receive.communicate()
+            actual_checksum = hashlib.sha256(receive_stdout).hexdigest()
             # Check whether the received data matches the sent data
             self.assertEqual(expected_checksum, actual_checksum)
 
@@ -52,10 +46,10 @@ class TestIO(unittest.TestCase):
             shell=True,
         )
         send = subprocess.Popen(
-            "echo Hello | pydiode send 127.0.0.1 127.0.0.1",
-            shell=True,
+            ["pydiode", "send", "127.0.0.1", "127.0.0.1"],
+            stdin=subprocess.PIPE,
         )
-        send.communicate()
+        send.communicate(input=b"Hello\n")
         receive_stdout, _ = receive.communicate()
         actual_hasher = hashlib.sha256()
         actual_hasher.update(receive_stdout)
@@ -72,13 +66,17 @@ class TestIO(unittest.TestCase):
             shell=True,
         )
         send = subprocess.Popen(
-            (
-                "echo Hello | "
-                "pydiode send --chunk-duration 0.01 127.0.0.1 127.0.0.1"
-            ),
-            shell=True,
+            [
+                "pydiode",
+                "send",
+                "--chunk-duration",
+                "0.01",
+                "127.0.0.1",
+                "127.0.0.1",
+            ],
+            stdin=subprocess.PIPE,
         )
-        send.communicate()
+        send.communicate(input=b"Hello\n")
         receive_stdout, _ = receive.communicate()
         actual_hasher = hashlib.sha256()
         actual_hasher.update(receive_stdout)
@@ -99,28 +97,29 @@ class TestIO(unittest.TestCase):
                 shell=True,
             )
             send = subprocess.Popen(
-                (
-                    "echo Hello | "
-                    f"pydiode --packet-details {TX_DETAILS} "
-                    "send 127.0.0.1 127.0.0.1"
-                ),
-                shell=True,
+                [
+                    "pydiode",
+                    "--packet-details",
+                    TX_DETAILS,
+                    "send",
+                    "127.0.0.1",
+                    "127.0.0.1",
+                ],
+                stdin=subprocess.PIPE,
             )
-            send.communicate()
+            send.communicate(input=b"Hello\n")
             receive_stdout, _ = receive.communicate()
             actual_hasher = hashlib.sha256()
             actual_hasher.update(receive_stdout)
             # Check whether the received data matches the sent data
-            self.assertEqual(
-                expected_hasher.hexdigest(), actual_hasher.hexdigest()
-            )
+            self.assertEqual(expected_hasher.hexdigest(), actual_hasher.hexdigest())
             # Ensure the details .csv files exist
             self.assertTrue(os.path.exists(TX_DETAILS))
             self.assertTrue(os.path.exists(RX_DETAILS))
             # Try analyzing rx.csv and tx.csv
             analysis = subprocess.run(
                 [
-                    "python",
+                    sys.executable,
                     "-m",
                     "pydiode.analyze_details",
                     TX_DETAILS,
@@ -129,8 +128,9 @@ class TestIO(unittest.TestCase):
                 ],
                 capture_output=True,
             )
+            self.assertEqual(analysis.returncode, 0, analysis.stderr.decode())
             self.assertEqual(
-                analysis.stdout.decode(),
+                analysis.stdout.decode().replace("\r\n", "\n"),
                 "0.00% packet loss\n0 unordered packets\n",
             )
             # Ensure the analysis .csv file exists
@@ -197,9 +197,7 @@ class TestReceiveErrors(unittest.TestCase):
         )
 
     def test_unavailable_ip(self):
-        pydiode = subprocess.run(
-            ["pydiode", "receive", "8.8.8.8"], capture_output=True
-        )
+        pydiode = subprocess.run(["pydiode", "receive", "8.8.8.8"], capture_output=True)
         self.assertNotEqual(0, pydiode.returncode)
         self.assertEqual(b"", pydiode.stdout)
         self.assertEqual(
